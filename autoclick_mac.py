@@ -29,6 +29,7 @@ HID_STATE = 1  # kCGEventSourceStateHIDSystemState
 HID_TAP = 0  # kCGHIDEventTap
 LEFT_DOWN, LEFT_UP = 1, 2  # kCGEventLeftMouseDown / Up
 LEFT_BUTTON = 0
+FIELD_CLICK_STATE = 1  # kCGMouseEventClickState: 1=한 번 클릭, 2=더블클릭, 3=트리플클릭
 SESSION_TAP = 1  # kCGSessionEventTap: 키보드 뷰어 같은 소프트웨어 키 입력도 지나감
 HEAD_INSERT = 0  # kCGHeadInsertEventTap
 LISTEN_ONLY = 1  # kCGEventTapOptionListenOnly
@@ -69,6 +70,7 @@ def load():
     cg.CGEventTapEnable.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     cg.CGEventGetIntegerValueField.restype = ctypes.c_int64
     cg.CGEventGetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    cg.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
     cg.CGEventKeyboardGetUnicodeString.restype = None
     cg.CGEventKeyboardGetUnicodeString.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
                                                    ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p]
@@ -171,6 +173,9 @@ def main():
 
     def post(kind, x, y):
         ev = cg.CGEventCreateMouseEvent(None, kind, CGPoint(x, y), LEFT_BUTTON)
+        # 같은 자리를 연달아 누르면 맥이 더블/트리플클릭으로 묶어 버려 앱이 클릭을 덜 셈.
+        # 매번 '한 번 클릭'으로 표시해서 지정한 횟수만큼 따로따로 클릭되게 함
+        cg.CGEventSetIntegerValueField(ev, FIELD_CLICK_STATE, 1)
         cg.CGEventPost(HID_TAP, ev)
         cf.CFRelease(ev)
 
