@@ -22,13 +22,20 @@ class MacKeyTapTests(unittest.TestCase):
         return cg, keys, handle, state
 
     def test_software_and_hardware_hotkeys_are_queued(self):
-        fields = {'f8': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_ADD},
+        fields = {'one': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_ADD},
                   'a': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: 0}}
         _, keys, handle, _ = self.make(fields)
-        self.assertEqual(handle(None, app.KEY_DOWN, 'f8', None), 'f8')
+        self.assertEqual(handle(None, app.KEY_DOWN, 'one', None), 'one')
         handle(None, app.KEY_DOWN, 'a', None)
         self.assertEqual(app.drain(keys), {app.KEY_ADD})
         self.assertEqual(app.drain(keys), set())
+
+    def test_add_key_is_number_one(self):
+        self.assertEqual(app.KEY_ADD, 18)  # kVK_ANSI_1
+        fields = {'pad': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_ADD_PAD}}
+        _, keys, handle, _ = self.make(fields)
+        handle(None, app.KEY_DOWN, 'pad', None)
+        self.assertTrue(app.ADD_KEYS & app.drain(keys))
 
     def test_autorepeat_is_ignored(self):
         fields = {'held': {app.FIELD_AUTOREPEAT: 1, app.FIELD_KEYCODE: app.KEY_PAUSE}}
