@@ -36,6 +36,8 @@ KEY_DOWN = 10  # kCGEventKeyDown
 TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)  # 시간초과/사용자 입력으로 탭이 꺼짐
 FIELD_AUTOREPEAT, FIELD_KEYCODE = 8, 9  # kCGKeyboardEventAutorepeat / Keycode
 HOTKEYS = (KEY_ADD, KEY_ADD_PAD, KEY_PAUSE, KEY_QUIT, KEY_RESET)
+# 원격 데스크톱 앱(휴대폰 키보드)은 키코드 없이 글자만 실어 보내는 경우가 있어 글자로도 확인
+CHAR_KEYS = {'1': KEY_ADD, '\uf70c': KEY_PAUSE, '\uf70d': KEY_QUIT, '\uf70a': KEY_RESET}
 TAP_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p)
 
 
@@ -65,6 +67,9 @@ def load():
     cg.CGEventTapEnable.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     cg.CGEventGetIntegerValueField.restype = ctypes.c_int64
     cg.CGEventGetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    cg.CGEventKeyboardGetUnicodeString.restype = None
+    cg.CGEventKeyboardGetUnicodeString.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
+                                                   ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p]
     cf.CFRelease.argtypes = [ctypes.c_void_p]
     cf.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p
     cf.CFMachPortCreateRunLoopSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long]
@@ -72,6 +77,14 @@ def load():
     cf.CFRunLoopAddSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
     cf.CFRunLoopRun.restype = None
     return cg, cf
+
+
+def event_text(cg, event):
+    """키 이벤트에 실린 글자. 휴대폰 원격 키보드는 키코드 대신 이것만 채우기도 한다."""
+    buf = (ctypes.c_uint16 * 4)()
+    length = ctypes.c_ulong(0)
+    cg.CGEventKeyboardGetUnicodeString(event, 4, ctypes.byref(length), buf)
+    return ''.join(chr(c) for c in buf[:length.value])
 
 
 def tap_handler(cg, keys):
@@ -86,6 +99,10 @@ def tap_handler(cg, keys):
             code = cg.CGEventGetIntegerValueField(event, FIELD_KEYCODE)
             if code in HOTKEYS:
                 keys.put(code)
+            else:
+                code = CHAR_KEYS.get(event_text(cg, event))
+                if code is not None:
+                    keys.put(code)
         return event
 
     return handle, state

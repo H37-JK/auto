@@ -10,6 +10,14 @@ class FakeCG:
     def CGEventGetIntegerValueField(self, event, field):
         return self.fields[event][field]
 
+    def CGEventKeyboardGetUnicodeString(self, event, size, length, buf):
+        text = self.fields[event].get('text', '')
+        import ctypes
+        arr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint16))
+        for i, ch in enumerate(text[:size]):
+            arr[i] = ord(ch)
+        length._obj.value = len(text[:size])
+
     def CGEventTapEnable(self, port, on):
         self.enabled.append((port, on))
 
@@ -36,6 +44,15 @@ class MacKeyTapTests(unittest.TestCase):
         _, keys, handle, _ = self.make(fields)
         handle(None, app.KEY_DOWN, 'pad', None)
         self.assertTrue(app.ADD_KEYS & app.drain(keys))
+
+    def test_remote_keyboard_text_one_adds_point(self):
+        # 원격 앱이 키코드 0에 글자 '1'만 실어 보내는 경우
+        fields = {'remote': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: 0, 'text': '1'},
+                  'a': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: 0, 'text': 'a'}}
+        _, keys, handle, _ = self.make(fields)
+        handle(None, app.KEY_DOWN, 'remote', None)
+        handle(None, app.KEY_DOWN, 'a', None)
+        self.assertEqual(app.drain(keys), {app.KEY_ADD})
 
     def test_autorepeat_is_ignored(self):
         fields = {'held': {app.FIELD_AUTOREPEAT: 1, app.FIELD_KEYCODE: app.KEY_PAUSE}}
