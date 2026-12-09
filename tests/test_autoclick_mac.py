@@ -22,6 +22,29 @@ class FakeCG:
         self.enabled.append((port, on))
 
 
+class ActivationTests(unittest.TestCase):
+    # 앞쪽부터: 메뉴바(레이어 25), 크롬1(맨 앞), 크롬2, 크롬3
+    WINDOWS = [(1, 25, (0, 0, 1440, 25)),
+               (10, 0, (0, 25, 500, 800)),
+               (20, 0, (500, 25, 500, 800)),
+               (30, 0, (1000, 25, 440, 800))]
+
+    def test_front_window_is_clicked_once(self):
+        self.assertFalse(app.needs_activation(self.WINDOWS, 100, 300))
+
+    def test_back_windows_need_activation(self):
+        self.assertTrue(app.needs_activation(self.WINDOWS, 700, 300))
+        self.assertTrue(app.needs_activation(self.WINDOWS, 1200, 300))
+
+    def test_overlap_uses_topmost_window(self):
+        wins = [(10, 0, (0, 0, 800, 800)), (20, 0, (400, 0, 800, 800))]
+        self.assertFalse(app.needs_activation(wins, 600, 100))  # 크롬1이 덮고 있음
+        self.assertTrue(app.needs_activation(wins, 1000, 100))
+
+    def test_no_window_under_point(self):
+        self.assertFalse(app.needs_activation(self.WINDOWS, 5000, 5000))
+
+
 class MacKeyTapTests(unittest.TestCase):
     def make(self, fields, clock=None):
         cg = FakeCG(fields)
