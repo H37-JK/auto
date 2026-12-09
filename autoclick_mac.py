@@ -16,10 +16,10 @@ import sys
 import threading
 import time
 
-MIN_SEC, MAX_SEC = 4.0, 7.0  # 주기 간격(초)
+MIN_SEC, MAX_SEC = 6.5, 8.5  # 주기 간격(초)
 HOLD_MIN, HOLD_MAX = 0.05, 0.12  # 누르고 떼는 사이 무작위 시간(초)
-JITTER = 5  # 클릭 위치 흔들림(픽셀)
-POINTS = 6  # 클릭할 위치 개수
+JITTER = 3  # 클릭 위치 흔들림(픽셀)
+POINTS = 9  # 클릭할 위치 개수
 GAP_MIN, GAP_MAX = 0.3, 0.8  # 한 주기 안에서 위치 사이 간격(초)
 
 # macOS 가상 키코드: 1(숫자줄), 1(숫자패드), F9, F10, F7
@@ -36,6 +36,8 @@ KEY_DOWN = 10  # kCGEventKeyDown
 TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)  # 시간초과/사용자 입력으로 탭이 꺼짐
 FIELD_AUTOREPEAT, FIELD_KEYCODE = 8, 9  # kCGKeyboardEventAutorepeat / Keycode
 HOTKEYS = (KEY_ADD, KEY_ADD_PAD, KEY_PAUSE, KEY_QUIT, KEY_RESET)
+# 같은 키가 이 시간(초) 안에 또 들어오면 한 번으로 침 (원격 앱이 한 번 누름을 두 번 보내는 경우)
+DEBOUNCE = 0.35
 # 원격 데스크톱 앱(휴대폰 키보드)은 키코드 없이 글자만 실어 보내는 경우가 있어 글자로도 확인
 CHAR_KEYS = {'1': KEY_ADD, '\uf70c': KEY_PAUSE, '\uf70d': KEY_QUIT, '\uf70a': KEY_RESET}
 TAP_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p)
@@ -87,9 +89,17 @@ def event_text(cg, event):
     return ''.join(chr(c) for c in buf[:length.value])
 
 
-def tap_handler(cg, keys):
+def tap_handler(cg, keys, clock=time.monotonic):
     """이벤트 탭 콜백: 핫키가 새로 눌리면(자동 반복 제외) keys 큐에 넣는다."""
     state = {}
+    last = {}
+
+    def put(code):
+        code = KEY_ADD if code in ADD_KEYS else code
+        now = clock()
+        if now - last.get(code, -DEBOUNCE) >= DEBOUNCE:
+            last[code] = now
+            keys.put(code)
 
     def handle(_proxy, kind, event, _info):
         if kind in TAP_DISABLED:
@@ -97,12 +107,10 @@ def tap_handler(cg, keys):
                 cg.CGEventTapEnable(state['port'], True)
         elif kind == KEY_DOWN and not cg.CGEventGetIntegerValueField(event, FIELD_AUTOREPEAT):
             code = cg.CGEventGetIntegerValueField(event, FIELD_KEYCODE)
-            if code in HOTKEYS:
-                keys.put(code)
-            else:
+            if code not in HOTKEYS:
                 code = CHAR_KEYS.get(event_text(cg, event))
-                if code is not None:
-                    keys.put(code)
+            if code is not None:
+                put(code)
         return event
 
     return handle, state
@@ -169,21 +177,25 @@ def main():
     def click(x, y):
         x += random.randint(-JITTER, JITTER)
         y += random.randint(-JITTER, JITTER)
-        ox, oy = cursor()
         post(LEFT_DOWN, x, y)
         try:
             time.sleep(random.uniform(HOLD_MIN, HOLD_MAX))
         finally:
             post(LEFT_UP, x, y)
-            time.sleep(0.02)
-            cg.CGWarpMouseCursorPosition(CGPoint(ox, oy))  # 마우스를 원래 자리로
         return x, y
+
+    def restore(origin, last):
+        # 한 주기가 끝난 뒤에 한 번만 원래 자리로 돌림 (클릭마다 왔다갔다하면 커서가 깜빡임)
+        # 그 사이 사용자가 마우스를 움직였으면 건드리지 않음
+        if origin and last and abs(cursor()[0] - last[0]) <= 1 and abs(cursor()[1] - last[1]) <= 1:
+            time.sleep(0.02)
+            cg.CGWarpMouseCursorPosition(CGPoint(*origin))
 
     def gap():
         return random.uniform(MIN_SEC, MAX_SEC)
 
     print('=' * 50)
-    print(f' macOS 자동 클릭기 ({POINTS}곳, 4~7초 무작위 간격)')
+    print(f' macOS 자동 클릭기 ({POINTS}곳, {MIN_SEC:g}~{MAX_SEC:g}초 무작위 간격)')
     print(f'  1  : 지금 마우스 위치를 클릭 위치로 추가 (최대 {POINTS}곳, 다 찬 뒤 누르면 처음부터)')
     print('  F9 : 일시정지 / 다시 시작')
     print('  F10 또는 Ctrl+C : 종료')
@@ -201,6 +213,7 @@ def main():
 
     previous = held()
     targets, step, paused, next_click, count = [], 0, False, 0.0, 0
+    origin = last = None
     try:
         while True:
             if keys is not None:
@@ -214,16 +227,22 @@ def main():
                 break
             if KEY_RESET in pressed and targets:
                 targets, step = [], 0
+                restore(origin, last)  # 주기 중간에 끊겼으면 커서를 돌려놓음
+                origin = None
                 print('\n위치를 모두 지웠습니다. 1로 다시 지정하세요.', flush=True)
             if ADD_KEYS & pressed:
                 if len(targets) >= POINTS:
                     targets = []
                 targets.append(cursor())
                 step, paused = 0, False
+                restore(origin, last)  # 주기 중간에 끊겼으면 커서를 돌려놓음
+                origin = None
                 next_click = time.monotonic() + gap()
                 print(f'\n위치 {len(targets)}/{POINTS} 지정: {targets[-1]}', flush=True)
             if KEY_PAUSE in pressed and targets:
                 paused, step = not paused, 0
+                restore(origin, last)  # 주기 중간에 끊겼으면 커서를 돌려놓음
+                origin = None
                 next_click = time.monotonic() + gap()
                 print('\n일시정지' if paused else '\n다시 시작', flush=True)
             x, y = cursor()
@@ -232,7 +251,9 @@ def main():
                 break
             if targets and not paused and time.monotonic() >= next_click:
                 step %= len(targets)
-                pos = click(*targets[step])
+                if step == 0:
+                    origin = cursor()
+                pos = last = click(*targets[step])
                 count += 1
                 print(f'\r클릭 {count}회  위치 {step + 1}번 실제 {pos}   ', end='', flush=True)
                 step += 1
@@ -241,6 +262,8 @@ def main():
                 else:
                     step = 0
                     next_click = time.monotonic() + gap()
+                    restore(origin, last)
+                    origin = None
             time.sleep(0.03)
     except KeyboardInterrupt:
         print('\n종료합니다.')

@@ -23,10 +23,11 @@ class FakeCG:
 
 
 class MacKeyTapTests(unittest.TestCase):
-    def make(self, fields):
+    def make(self, fields, clock=None):
         cg = FakeCG(fields)
         keys = queue.Queue()
-        handle, state = app.tap_handler(cg, keys)
+        self.now = [0.0]
+        handle, state = app.tap_handler(cg, keys, clock or (lambda: self.now[0]))
         return cg, keys, handle, state
 
     def test_software_and_hardware_hotkeys_are_queued(self):
@@ -53,6 +54,19 @@ class MacKeyTapTests(unittest.TestCase):
         handle(None, app.KEY_DOWN, 'remote', None)
         handle(None, app.KEY_DOWN, 'a', None)
         self.assertEqual(app.drain(keys), {app.KEY_ADD})
+
+    def test_double_delivery_counts_once(self):
+        # 원격 앱이 한 번 누름을 키코드와 글자로 두 번 보내도 위치는 한 번만 추가
+        fields = {'code': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_ADD},
+                  'text': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: 0, 'text': '1'}}
+        _, keys, handle, _ = self.make(fields)
+        handle(None, app.KEY_DOWN, 'code', None)
+        self.now[0] = 0.05
+        handle(None, app.KEY_DOWN, 'text', None)
+        self.assertEqual(keys.qsize(), 1)
+        self.now[0] = 1.0
+        handle(None, app.KEY_DOWN, 'code', None)
+        self.assertEqual(keys.qsize(), 2)
 
     def test_autorepeat_is_ignored(self):
         fields = {'held': {app.FIELD_AUTOREPEAT: 1, app.FIELD_KEYCODE: app.KEY_PAUSE}}
