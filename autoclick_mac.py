@@ -4,13 +4,16 @@
 #   F10 : 종료 (Ctrl+C 도 가능)
 #   F7 : 지정한 위치 모두 지우기 (처음부터 다시 지정)
 #   (전역으로 감지함. 맥북은 기본 설정이면 fn 키를 같이 눌러야 F7~F10으로 인식됨)
+#   (키보드 뷰어/손쉬운 사용 키보드로 누른 키도 인식함)
 #   비상 정지: 마우스를 화면 왼쪽 위 모서리로 밀어 넣기
 # 처음 실행할 때 시스템 설정 > 개인정보 보호 및 보안 에서 터미널에
 # '손쉬운 사용'과 '입력 모니터링' 권한을 줘야 클릭과 키 입력이 동작합니다.
 import ctypes
 import ctypes.util
+import queue
 import random
 import sys
+import threading
 import time
 
 MIN_SEC, MAX_SEC = 4.0, 7.0  # 주기 간격(초)
@@ -25,6 +28,14 @@ HID_STATE = 1  # kCGEventSourceStateHIDSystemState
 HID_TAP = 0  # kCGHIDEventTap
 LEFT_DOWN, LEFT_UP = 1, 2  # kCGEventLeftMouseDown / Up
 LEFT_BUTTON = 0
+SESSION_TAP = 1  # kCGSessionEventTap: 키보드 뷰어 같은 소프트웨어 키 입력도 지나감
+HEAD_INSERT = 0  # kCGHeadInsertEventTap
+LISTEN_ONLY = 1  # kCGEventTapOptionListenOnly
+KEY_DOWN = 10  # kCGEventKeyDown
+TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)  # 시간초과/사용자 입력으로 탭이 꺼짐
+FIELD_AUTOREPEAT, FIELD_KEYCODE = 8, 9  # kCGKeyboardEventAutorepeat / Keycode
+HOTKEYS = (KEY_ADD, KEY_PAUSE, KEY_QUIT, KEY_RESET)
+TAP_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p)
 
 
 class CGPoint(ctypes.Structure):
@@ -47,8 +58,73 @@ def load():
     cg.CGEventSourceKeyState.argtypes = [ctypes.c_int32, ctypes.c_uint16]
     cg.CGWarpMouseCursorPosition.argtypes = [CGPoint]
     cg.AXIsProcessTrusted.restype = ctypes.c_bool
+    cg.CGEventTapCreate.restype = ctypes.c_void_p
+    cg.CGEventTapCreate.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+                                    ctypes.c_uint64, TAP_CALLBACK, ctypes.c_void_p]
+    cg.CGEventTapEnable.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+    cg.CGEventGetIntegerValueField.restype = ctypes.c_int64
+    cg.CGEventGetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
     cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p
+    cf.CFMachPortCreateRunLoopSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long]
+    cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
+    cf.CFRunLoopAddSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    cf.CFRunLoopRun.restype = None
     return cg, cf
+
+
+def tap_handler(cg, keys):
+    """이벤트 탭 콜백: 핫키가 새로 눌리면(자동 반복 제외) keys 큐에 넣는다."""
+    state = {}
+
+    def handle(_proxy, kind, event, _info):
+        if kind in TAP_DISABLED:
+            if state.get('port'):
+                cg.CGEventTapEnable(state['port'], True)
+        elif kind == KEY_DOWN and not cg.CGEventGetIntegerValueField(event, FIELD_AUTOREPEAT):
+            code = cg.CGEventGetIntegerValueField(event, FIELD_KEYCODE)
+            if code in HOTKEYS:
+                keys.put(code)
+        return event
+
+    return handle, state
+
+
+def start_key_tap(cg, cf):
+    """키 입력을 이벤트 탭으로 받는다. 실제 키보드뿐 아니라 키보드 뷰어처럼
+    프로그램이 만든 키 입력도 들어온다. 실패하면 None(권한 없음 등)."""
+    keys = queue.Queue()
+    handle, state = tap_handler(cg, keys)
+    callback = TAP_CALLBACK(handle)
+    ready = threading.Event()
+
+    def run():
+        port = cg.CGEventTapCreate(SESSION_TAP, HEAD_INSERT, LISTEN_ONLY, 1 << KEY_DOWN, callback, None)
+        if not port:
+            ready.set()
+            return
+        state['port'] = port
+        source = cf.CFMachPortCreateRunLoopSource(None, port, 0)
+        mode = ctypes.c_void_p.in_dll(cf, 'kCFRunLoopCommonModes')
+        cf.CFRunLoopAddSource(cf.CFRunLoopGetCurrent(), source, mode)
+        cg.CGEventTapEnable(port, True)
+        ready.set()
+        cf.CFRunLoopRun()
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.callback = callback  # 콜백이 가비지 컬렉션되지 않도록 붙잡아 둠
+    thread.start()
+    ready.wait(2)
+    return keys if state.get('port') else None
+
+
+def drain(keys):
+    pressed = set()
+    while True:
+        try:
+            pressed.add(keys.get_nowait())
+        except queue.Empty:
+            return pressed
 
 
 def main():
@@ -65,7 +141,7 @@ def main():
         return round(p.x), round(p.y)
 
     def held():
-        return {key for key in (KEY_ADD, KEY_PAUSE, KEY_QUIT, KEY_RESET) if cg.CGEventSourceKeyState(HID_STATE, key)}
+        return {key for key in HOTKEYS if cg.CGEventSourceKeyState(HID_STATE, key)}
 
     def post(kind, x, y):
         ev = cg.CGEventCreateMouseEvent(None, kind, CGPoint(x, y), LEFT_BUTTON)
@@ -99,15 +175,22 @@ def main():
     if not cg.AXIsProcessTrusted():
         print('\n주의: 손쉬운 사용 권한이 없어 클릭이 무시될 수 있습니다.')
         print('시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용 에서 터미널을 켜고 다시 실행하세요.')
+    keys = start_key_tap(cg, cf)
+    if keys is None:
+        print('\n주의: 키 감시를 시작하지 못해 실제 키보드 입력만 인식합니다(키보드 뷰어 입력은 무시됨).')
+        print('시스템 설정 > 개인정보 보호 및 보안 > 입력 모니터링 에서 터미널을 켜고 다시 실행하세요.')
     print('\n첫 번째 클릭할 곳에 마우스를 올리고 F8을 누르세요 (맥북은 fn+F8)...', flush=True)
 
     previous = held()
     targets, step, paused, next_click, count = [], 0, False, 0.0, 0
     try:
         while True:
-            current = held()
-            pressed = current - previous
-            previous = current
+            if keys is not None:
+                pressed = drain(keys)  # 실제 키보드 + 키보드 뷰어
+            else:
+                current = held()
+                pressed = current - previous
+                previous = current
             if KEY_QUIT in pressed:
                 print('\nF10: 종료합니다.')
                 break
