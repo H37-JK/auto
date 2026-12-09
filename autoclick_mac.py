@@ -29,6 +29,10 @@ HID_STATE = 1  # kCGEventSourceStateHIDSystemState
 HID_TAP = 0  # kCGHIDEventTap
 LEFT_DOWN, LEFT_UP = 1, 2  # kCGEventLeftMouseDown / Up
 LEFT_BUTTON = 0
+ACTIVATE_WAIT = 0.25  # 비활성 창을 활성화하는 클릭 뒤 기다리는 시간(초)
+ON_SCREEN_ONLY, NO_WINDOW = 1, 0  # kCGWindowListOptionOnScreenOnly, kCGNullWindowID
+CF_NUMBER_INT = 9  # kCFNumberIntType
+FIELD_CLICK_STATE = 1  # kCGMouseEventClickState: 1=한 번 클릭, 2=더블클릭, 3=트리플클릭
 SESSION_TAP = 1  # kCGSessionEventTap: 키보드 뷰어 같은 소프트웨어 키 입력도 지나감
 HEAD_INSERT = 0  # kCGHeadInsertEventTap
 LISTEN_ONLY = 1  # kCGEventTapOptionListenOnly
@@ -45,6 +49,23 @@ TAP_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint3
 
 class CGPoint(ctypes.Structure):
     _fields_ = [('x', ctypes.c_double), ('y', ctypes.c_double)]
+
+
+class CGRect(ctypes.Structure):
+    _fields_ = [('x', ctypes.c_double), ('y', ctypes.c_double), ('w', ctypes.c_double), ('h', ctypes.c_double)]
+
+
+def needs_activation(windows, x, y):
+    """windows: 화면 앞쪽부터 (창번호, 레이어, (x, y, 너비, 높이)).
+    (x, y) 아래의 일반 창이 맨 앞 창이 아니면(=비활성 창이면) True.
+    크롬 창을 여러 개 띄웠을 때, 뒤에 있는 창은 첫 클릭이 활성화에만 쓰이기 때문."""
+    normal = [(num, rect) for num, layer, rect in windows if layer == 0]
+    if not normal:
+        return False
+    for num, (wx, wy, ww, wh) in normal:
+        if wx <= x < wx + ww and wy <= y < wy + wh:
+            return num != normal[0][0]
+    return False
 
 
 def load():
@@ -69,10 +90,23 @@ def load():
     cg.CGEventTapEnable.argtypes = [ctypes.c_void_p, ctypes.c_bool]
     cg.CGEventGetIntegerValueField.restype = ctypes.c_int64
     cg.CGEventGetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    cg.CGEventSetIntegerValueField.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int64]
     cg.CGEventKeyboardGetUnicodeString.restype = None
     cg.CGEventKeyboardGetUnicodeString.argtypes = [ctypes.c_void_p, ctypes.c_ulong,
                                                    ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p]
+    cg.CGWindowListCopyWindowInfo.restype = ctypes.c_void_p
+    cg.CGWindowListCopyWindowInfo.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
+    cg.CGRectMakeWithDictionaryRepresentation.restype = ctypes.c_bool
+    cg.CGRectMakeWithDictionaryRepresentation.argtypes = [ctypes.c_void_p, ctypes.POINTER(CGRect)]
     cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFArrayGetCount.restype = ctypes.c_long
+    cf.CFArrayGetCount.argtypes = [ctypes.c_void_p]
+    cf.CFArrayGetValueAtIndex.restype = ctypes.c_void_p
+    cf.CFArrayGetValueAtIndex.argtypes = [ctypes.c_void_p, ctypes.c_long]
+    cf.CFDictionaryGetValue.restype = ctypes.c_void_p
+    cf.CFDictionaryGetValue.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    cf.CFNumberGetValue.restype = ctypes.c_bool
+    cf.CFNumberGetValue.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
     cf.CFMachPortCreateRunLoopSource.restype = ctypes.c_void_p
     cf.CFMachPortCreateRunLoopSource.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_long]
     cf.CFRunLoopGetCurrent.restype = ctypes.c_void_p
@@ -171,12 +205,57 @@ def main():
 
     def post(kind, x, y):
         ev = cg.CGEventCreateMouseEvent(None, kind, CGPoint(x, y), LEFT_BUTTON)
+        # 같은 자리를 연달아 누르면 맥이 더블/트리플클릭으로 묶어 버려 앱이 클릭을 덜 셈.
+        # 매번 '한 번 클릭'으로 표시해서 지정한 횟수만큼 따로따로 클릭되게 함
+        cg.CGEventSetIntegerValueField(ev, FIELD_CLICK_STATE, 1)
         cg.CGEventPost(HID_TAP, ev)
         cf.CFRelease(ev)
+
+    keys_ = {name: ctypes.c_void_p.in_dll(cg, name)
+             for name in ('kCGWindowNumber', 'kCGWindowLayer', 'kCGWindowBounds')}
+
+    def number(d, name):
+        value = ctypes.c_int(0)
+        ref = cf.CFDictionaryGetValue(d, keys_[name])
+        if ref:
+            cf.CFNumberGetValue(ref, CF_NUMBER_INT, ctypes.byref(value))
+        return value.value
+
+    def windows():
+        """화면에 보이는 창 목록(앞쪽부터)."""
+        info = cg.CGWindowListCopyWindowInfo(ON_SCREEN_ONLY, NO_WINDOW)
+        if not info:
+            return []
+        result = []
+        try:
+            for i in range(cf.CFArrayGetCount(info)):
+                d = cf.CFArrayGetValueAtIndex(info, i)
+                rect = CGRect()
+                bounds = cf.CFDictionaryGetValue(d, keys_['kCGWindowBounds'])
+                if bounds and cg.CGRectMakeWithDictionaryRepresentation(bounds, ctypes.byref(rect)):
+                    result.append((number(d, 'kCGWindowNumber'), number(d, 'kCGWindowLayer'),
+                                   (rect.x, rect.y, rect.w, rect.h)))
+        finally:
+            cf.CFRelease(info)
+        return result
+
+    def press(x, y):
+        post(LEFT_DOWN, x, y)
+        try:
+            time.sleep(random.uniform(HOLD_MIN, HOLD_MAX))
+        finally:
+            post(LEFT_UP, x, y)
 
     def click(x, y):
         x += random.randint(-JITTER, JITTER)
         y += random.randint(-JITTER, JITTER)
+        try:
+            inactive = needs_activation(windows(), x, y)
+        except Exception:
+            inactive = False
+        if inactive:
+            press(x, y)  # 비활성 창이면 먼저 한 번 눌러 활성화
+            time.sleep(ACTIVATE_WAIT)
         post(LEFT_DOWN, x, y)
         try:
             time.sleep(random.uniform(HOLD_MIN, HOLD_MAX))
