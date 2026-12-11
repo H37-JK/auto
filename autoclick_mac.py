@@ -1,6 +1,6 @@
 # macOS 자동 클릭기: 4~7초 무작위 간격으로 지정한 위치들을 순서대로 클릭 (추가 설치 필요 없음)
 #   1  : 지금 마우스가 있는 위치를 클릭 위치로 추가 (최대 POINTS곳, 다 찬 뒤 누르면 처음부터)
-#   F9 : 일시정지 / 다시 시작
+#   9  : 시작 / 일시정지 (1로 위치를 지정해도 9를 누르기 전에는 클릭하지 않음. F9도 같음)
 #   F10 : 종료 (Ctrl+C 도 가능)
 #   F7 : 지정한 위치 모두 지우기 (처음부터 다시 지정)
 #   (전역으로 감지함. 맥북은 기본 설정이면 fn 키를 같이 눌러야 F7, F9, F10으로 인식됨)
@@ -22,9 +22,11 @@ JITTER = 3  # 클릭 위치 흔들림(픽셀)
 POINTS = 9  # 클릭할 위치 개수
 GAP_MIN, GAP_MAX = 0.3, 0.8  # 한 주기 안에서 위치 사이 간격(초)
 
-# macOS 가상 키코드: 1(숫자줄), 1(숫자패드), F9, F10, F7
+# macOS 가상 키코드: 1(숫자줄), 1(숫자패드), F9, F10, F7, 9(숫자줄), 9(숫자패드)
 KEY_ADD, KEY_ADD_PAD, KEY_PAUSE, KEY_QUIT, KEY_RESET = 18, 83, 101, 109, 98
+KEY_START, KEY_START_PAD = 25, 92
 ADD_KEYS = {KEY_ADD, KEY_ADD_PAD}
+START_KEYS = {KEY_PAUSE, KEY_START, KEY_START_PAD}  # 시작/일시정지
 HID_STATE = 1  # kCGEventSourceStateHIDSystemState
 HID_TAP = 0  # kCGHIDEventTap
 LEFT_DOWN, LEFT_UP = 1, 2  # kCGEventLeftMouseDown / Up
@@ -39,11 +41,11 @@ LISTEN_ONLY = 1  # kCGEventTapOptionListenOnly
 KEY_DOWN = 10  # kCGEventKeyDown
 TAP_DISABLED = (0xFFFFFFFE, 0xFFFFFFFF)  # 시간초과/사용자 입력으로 탭이 꺼짐
 FIELD_AUTOREPEAT, FIELD_KEYCODE = 8, 9  # kCGKeyboardEventAutorepeat / Keycode
-HOTKEYS = (KEY_ADD, KEY_ADD_PAD, KEY_PAUSE, KEY_QUIT, KEY_RESET)
+HOTKEYS = (KEY_ADD, KEY_ADD_PAD, KEY_PAUSE, KEY_START, KEY_START_PAD, KEY_QUIT, KEY_RESET)
 # 같은 키가 이 시간(초) 안에 또 들어오면 한 번으로 침 (원격 앱이 한 번 누름을 두 번 보내는 경우)
 DEBOUNCE = 0.35
 # 원격 데스크톱 앱(휴대폰 키보드)은 키코드 없이 글자만 실어 보내는 경우가 있어 글자로도 확인
-CHAR_KEYS = {'1': KEY_ADD, '\uf70c': KEY_PAUSE, '\uf70d': KEY_QUIT, '\uf70a': KEY_RESET}
+CHAR_KEYS = {'1': KEY_ADD, '9': KEY_PAUSE, '\uf70c': KEY_PAUSE, '\uf70d': KEY_QUIT, '\uf70a': KEY_RESET}
 TAP_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_void_p)
 
 
@@ -129,7 +131,7 @@ def tap_handler(cg, keys, clock=time.monotonic):
     last = {}
 
     def put(code):
-        code = KEY_ADD if code in ADD_KEYS else code
+        code = KEY_ADD if code in ADD_KEYS else KEY_PAUSE if code in START_KEYS else code
         now = clock()
         if now - last.get(code, -DEBOUNCE) >= DEBOUNCE:
             last[code] = now
@@ -276,7 +278,7 @@ def main():
     print('=' * 50)
     print(f' macOS 자동 클릭기 ({POINTS}곳, {MIN_SEC:g}~{MAX_SEC:g}초 무작위 간격)')
     print(f'  1  : 지금 마우스 위치를 클릭 위치로 추가 (최대 {POINTS}곳, 다 찬 뒤 누르면 처음부터)')
-    print('  F9 : 일시정지 / 다시 시작')
+    print('  9  : 시작 / 일시정지 (위치를 다 지정한 뒤 9를 눌러야 클릭 시작)')
     print('  F10 또는 Ctrl+C : 종료')
     print('  F7 : 위치 모두 지우기')
     print('  비상정지: 마우스를 화면 왼쪽 위 끝으로')
@@ -288,10 +290,10 @@ def main():
     if keys is None:
         print('\n주의: 키 감시를 시작하지 못해 실제 키보드 입력만 인식합니다(키보드 뷰어 입력은 무시됨).')
         print('시스템 설정 > 개인정보 보호 및 보안 > 입력 모니터링 에서 터미널을 켜고 다시 실행하세요.')
-    print('\n첫 번째 클릭할 곳에 마우스를 올리고 1을 누르세요...', flush=True)
+    print('\n첫 번째 클릭할 곳에 마우스를 올리고 1을 누르세요. 다 지정한 뒤 9를 누르면 시작합니다...', flush=True)
 
     previous = held()
-    targets, step, paused, next_click, count = [], 0, False, 0.0, 0
+    targets, step, paused, next_click, count = [], 0, True, 0.0, 0
     origin = last = None
     try:
         while True:
@@ -301,6 +303,7 @@ def main():
                 current = held()
                 pressed = current - previous
                 previous = current
+                pressed = {KEY_PAUSE if k in START_KEYS else k for k in pressed}
             if KEY_QUIT in pressed:
                 print('\nF10: 종료합니다.')
                 break
@@ -313,17 +316,16 @@ def main():
                 if len(targets) >= POINTS:
                     targets = []
                 targets.append(cursor())
-                step, paused = 0, False
+                step, paused = 0, True  # 지정하는 동안은 멈춤. 9를 눌러야 시작
                 restore(origin, last)  # 주기 중간에 끊겼으면 커서를 돌려놓음
                 origin = None
-                next_click = time.monotonic() + gap()
-                print(f'\n위치 {len(targets)}/{POINTS} 지정: {targets[-1]}', flush=True)
-            if KEY_PAUSE in pressed and targets:
+                print(f'\n위치 {len(targets)}/{POINTS} 지정: {targets[-1]}  (다 지정했으면 9를 눌러 시작)', flush=True)
+            if KEY_PAUSE in pressed and targets:  # 9 또는 F9
                 paused, step = not paused, 0
                 restore(origin, last)  # 주기 중간에 끊겼으면 커서를 돌려놓음
                 origin = None
-                next_click = time.monotonic() + gap()
-                print('\n일시정지' if paused else '\n다시 시작', flush=True)
+                next_click = time.monotonic()  # 9를 누르면 바로 첫 클릭
+                print('\n일시정지 (9를 누르면 다시 시작)' if paused else '\n시작', flush=True)
             x, y = cursor()
             if targets and x <= 2 and y <= 2:
                 print('\n마우스가 왼쪽 위 모서리에 있어 비상 정지했습니다.')

@@ -91,6 +91,16 @@ class MacKeyTapTests(unittest.TestCase):
         handle(None, app.KEY_DOWN, 'code', None)
         self.assertEqual(keys.qsize(), 2)
 
+    def test_nine_is_start_key(self):
+        fields = {'nine': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_START},
+                  'pad': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_START_PAD},
+                  'text': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: 0, 'text': '9'}}
+        _, keys, handle, _ = self.make(fields)
+        for i, name in enumerate(('nine', 'pad', 'text')):
+            self.now[0] = i * 1.0
+            handle(None, app.KEY_DOWN, name, None)
+            self.assertEqual(app.drain(keys), {app.KEY_PAUSE})
+
     def test_autorepeat_is_ignored(self):
         fields = {'held': {app.FIELD_AUTOREPEAT: 1, app.FIELD_KEYCODE: app.KEY_PAUSE}}
         _, keys, handle, _ = self.make(fields)
