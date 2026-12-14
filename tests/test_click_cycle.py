@@ -4,6 +4,7 @@ import click_cycle as cycle
 
 
 class FixedRandom:
+    """구간마다 다른 값을 돌려줘 어느 대기인지 구분할 수 있게 함: 클릭 간격 0.3, 절반 사이 쉬기 3.0, 주기 간격 4.0."""
     def uniform(self, a, b):
         return a
 
@@ -67,3 +68,13 @@ class UserBusyTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class PassDelayRangeTests(unittest.TestCase):
+    def test_break_between_halves_is_random_3_to_5_5_seconds(self):
+        import random
+        rng = random.Random(1)
+        waits = {round(cycle.next_delay(5, 10, 4.0, 7.0, rng=rng)[0], 3) for _ in range(500)}
+        self.assertTrue(all(3.0 <= w <= 5.5 for w in waits))
+        self.assertGreater(len(waits), 50)  # 고정값이 아님
+        self.assertEqual((cycle.PASS_MIN, cycle.PASS_MAX), (3.0, 5.5))
