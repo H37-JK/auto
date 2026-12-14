@@ -91,15 +91,22 @@ class MacKeyTapTests(unittest.TestCase):
         handle(None, app.KEY_DOWN, 'code', None)
         self.assertEqual(keys.qsize(), 2)
 
-    def test_nine_is_start_key(self):
-        fields = {'nine': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_START},
+    def test_two_is_start_key(self):
+        self.assertEqual(app.KEY_START, 19)  # kVK_ANSI_2
+        fields = {'two': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_START},
                   'pad': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: app.KEY_START_PAD},
-                  'text': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: 0, 'text': '9'}}
+                  'text': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: 0, 'text': '2'}}
         _, keys, handle, _ = self.make(fields)
-        for i, name in enumerate(('nine', 'pad', 'text')):
+        for i, name in enumerate(('two', 'pad', 'text')):
             self.now[0] = i * 1.0
             handle(None, app.KEY_DOWN, name, None)
-            self.assertEqual(app.drain(keys), {app.KEY_PAUSE})
+            self.assertEqual(app.drain(keys), {app.KEY_START})
+
+    def test_nine_is_no_longer_a_hotkey(self):
+        fields = {'nine': {app.FIELD_AUTOREPEAT: 0, app.FIELD_KEYCODE: 25, 'text': '9'}}
+        _, keys, handle, _ = self.make(fields)
+        handle(None, app.KEY_DOWN, 'nine', None)
+        self.assertEqual(app.drain(keys), set())
 
     def test_autorepeat_is_ignored(self):
         fields = {'held': {app.FIELD_AUTOREPEAT: 1, app.FIELD_KEYCODE: app.KEY_PAUSE}}
@@ -112,6 +119,26 @@ class MacKeyTapTests(unittest.TestCase):
         state['port'] = 'port'
         handle(None, app.TAP_DISABLED[0], None, None)
         self.assertEqual(cg.enabled, [('port', True)])
+
+
+class MacKeyActionTests(unittest.TestCase):
+    def test_one_adds_and_two_starts_while_stopped(self):
+        self.assertEqual(app.apply_keys({app.KEY_ADD}, running=False, has_targets=False), {'add'})
+        self.assertEqual(app.apply_keys({app.KEY_START}, running=False, has_targets=True), {'start'})
+
+    def test_two_without_points_does_nothing(self):
+        self.assertEqual(app.apply_keys({app.KEY_START}, running=False, has_targets=False), set())
+
+    def test_typing_one_or_two_while_running_is_ignored(self):
+        self.assertEqual(app.apply_keys({app.KEY_ADD, app.KEY_START}, running=True, has_targets=True), set())
+
+    def test_f9_pauses_and_resumes(self):
+        self.assertEqual(app.apply_keys({app.KEY_PAUSE}, running=True, has_targets=True), {'pause'})
+        self.assertEqual(app.apply_keys({app.KEY_PAUSE}, running=False, has_targets=True), {'resume'})
+
+    def test_quit_and_reset_work_while_running(self):
+        self.assertEqual(app.apply_keys({app.KEY_QUIT, app.KEY_RESET}, running=True, has_targets=True),
+                         {'quit', 'reset'})
 
 
 if __name__ == '__main__':
