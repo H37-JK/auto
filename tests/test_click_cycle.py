@@ -19,28 +19,33 @@ class CycleTests(unittest.TestCase):
             if finished:
                 return waits, done
 
-    def test_24_points_make_48_clicks_with_3_second_break(self):
-        self.assertEqual(cycle.POINTS, 24)
-        waits, clicks = self.schedule(24)
-        self.assertEqual(clicks, 48)
-        self.assertEqual(waits[23], 3.0)  # 24번째 클릭 뒤 3초 쉬고 두 번째 바퀴
-        self.assertTrue(all(w == cycle.GAP_MIN for i, w in enumerate(waits[:-1]) if i != 23))
-        self.assertEqual(waits[-1], 4.0)  # 48번 다 누르면 원래 주기 간격
+    def test_10_points_click_5_then_3_seconds_then_5(self):
+        waits, clicks = self.schedule(10)
+        self.assertEqual(clicks, 10)  # 두 배가 아니라 지정한 수만큼
+        self.assertEqual(waits[4], 3.0)  # 5번째 클릭 뒤 3초
+        self.assertTrue(all(w == cycle.GAP_MIN for i, w in enumerate(waits[:-1]) if i != 4))
+        self.assertEqual(waits[-1], 4.0)  # 다 누르면 원래 주기 간격
 
-    def test_fewer_points_repeat_twice(self):
-        waits, clicks = self.schedule(5)
-        self.assertEqual(clicks, 10)
-        self.assertEqual(waits[4], 3.0)
+    def test_48_points_click_24_then_24(self):
+        self.assertEqual(cycle.POINTS, 48)
+        waits, clicks = self.schedule(48)
+        self.assertEqual(clicks, 48)
+        self.assertEqual(waits.index(3.0), 23)
+
+    def test_odd_count_front_half_is_bigger(self):
+        waits, clicks = self.schedule(7)
+        self.assertEqual(clicks, 7)
+        self.assertEqual(waits.index(3.0), 3)  # 4번 누르고 3초
 
     def test_single_point(self):
         waits, clicks = self.schedule(1)
-        self.assertEqual((clicks, waits[0], waits[1]), (2, 3.0, 4.0))
+        self.assertEqual((clicks, waits), (1, [4.0]))
 
     def test_add_point_limit(self):
         points = []
-        for i in range(24):
+        for i in range(48):
             points = cycle.add_point(points, i)
-        self.assertEqual(len(points), 24)
+        self.assertEqual(len(points), 48)
         self.assertEqual(cycle.add_point(points, 'new'), ['new'])
 
 
