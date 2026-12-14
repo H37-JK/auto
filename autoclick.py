@@ -8,38 +8,31 @@
 #   비상 정지: 마우스를 화면 왼쪽 위 모서리로 밀어 넣기
 #
 # 한 주기: 지정한 위치를 한 바퀴 → 3초 쉬고 → 한 바퀴 더 (24곳이면 48번) → 4~7초 쉬고 다음 주기
-# 실행 중에도 타자·마우스를 써도 됨:
-#   - 마우스나 키보드를 쓰는 동안(그리고 멈춘 뒤 IDLE_SEC초 동안)은 클릭을 미룸
-#   - 클릭 직후 커서와 앞에 있던 창(키보드 입력이 가는 창)을 원래대로 돌려놓음
+# 클릭 직후 커서와 앞에 있던 창(키보드 입력이 가는 창)을 원래대로 돌려놓음
+# 마우스를 실제로 움직이므로, 켜 놓고 다른 작업을 하려면 '자동클릭 백그라운드 실행.bat' 을 쓰세요
 import ctypes
 import random
 import sys
 import time
 from ctypes import wintypes
 
-from click_cycle import POINTS, add_point, clicks_per_cycle, next_delay, user_busy
+from click_cycle import POINTS, add_point, clicks_per_cycle, next_delay
 
 MIN_SEC, MAX_SEC = 4.0, 7.0  # 주기 사이 무작위 간격(초)
 HOLD_MIN, HOLD_MAX = 0.05, 0.12  # 누르고 떼는 사이 무작위 시간(초)
 JITTER = 5  # 클릭 위치를 지정 좌표에서 x, y 각각 최대 이만큼(픽셀) 무작위로 흔들기
 
 VK_ADD, VK_START, VK_QUIT, VK_RESET = 0x77, 0x78, 0x79, 0x76  # F8, F9, F10, F7
-VK_LBUTTON, VK_RBUTTON, VK_MBUTTON = 0x01, 0x02, 0x04
 LEFTDOWN, LEFTUP = 0x0002, 0x0004
 
-user32 = kernel32 = None
-
-
-class LASTINPUTINFO(ctypes.Structure):
-    _fields_ = [('cbSize', wintypes.UINT), ('dwTime', wintypes.DWORD)]
+user32 = None
 
 
 def setup():
-    global user32, kernel32
+    global user32
     if sys.platform != 'win32':
         raise RuntimeError('이 스크립트는 Windows 전용입니다.')
     user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
@@ -47,7 +40,6 @@ def setup():
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.GetAsyncKeyState.restype = ctypes.c_short
-    kernel32.GetTickCount.restype = wintypes.DWORD
 
 
 class KeyWatcher:
@@ -76,16 +68,6 @@ def cursor():
     p = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(p))
     return p.x, p.y
-
-
-def idle_seconds():
-    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
-    user32.GetLastInputInfo(ctypes.byref(info))
-    return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
-
-
-def buttons_held():
-    return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (VK_LBUTTON, VK_RBUTTON, VK_MBUTTON))
 
 
 def click(x, y):
@@ -121,7 +103,6 @@ def main():
     print("  F10 : 종료")
     print("  F7 : 위치 모두 지우기")
     print("  비상정지: 마우스를 화면 왼쪽 위 끝으로")
-    print("  실행 중에도 타자·마우스를 쓰셔도 됩니다 (쓰는 동안은 클릭을 잠시 미룸)")
     print("=" * 50)
     print("\n클릭할 곳에 마우스를 올리고 F8로 지정하세요. 다 지정한 뒤 F9를 누르면 시작합니다...")
 
@@ -131,7 +112,6 @@ def main():
     paused = True
     next_click = 0.0
     count = 0
-    last_own = float('-inf')  # 마지막으로 클릭을 보낸 시각(time.monotonic)
 
     while True:
         pressed = keys.pressed()
@@ -155,13 +135,8 @@ def main():
             print("\n마우스가 왼쪽 위 모서리에 있어 비상 정지했습니다.")
             break
 
-        now = time.monotonic()
-        if targets and not paused and now >= next_click:
-            if buttons_held() or user_busy(idle_seconds(), now - last_own):
-                time.sleep(0.03)  # 사용자가 마우스·키보드를 쓰는 중이면 잠시 미룸
-                continue
+        if targets and not paused and time.monotonic() >= next_click:
             pos = click(*targets[done % len(targets)])  # 지정 위치는 그대로, 실제 클릭 위치만 흔들림
-            last_own = time.monotonic()
             count += 1
             done += 1
             wait, finished = next_delay(done, len(targets), MIN_SEC, MAX_SEC)

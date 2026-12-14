@@ -16,7 +16,7 @@ import sys
 import time
 from ctypes import wintypes
 
-from click_cycle import POINTS, add_point, clicks_per_cycle, next_delay, user_busy
+from click_cycle import POINTS, add_point, clicks_per_cycle, next_delay
 
 MIN_SEC, MAX_SEC = 4.0, 7.0  # 주기 사이 무작위 간격(초)
 HOLD_MIN, HOLD_MAX = 0.05, 0.12  # 누르고 떼는 사이 무작위 시간(초)
@@ -28,19 +28,14 @@ MK_LBUTTON = 0x0001
 GA_ROOT = 2
 VK_LBUTTON, VK_RBUTTON, VK_MBUTTON = 0x01, 0x02, 0x04
 
-user32 = kernel32 = None
-
-
-class LASTINPUTINFO(ctypes.Structure):
-    _fields_ = [('cbSize', wintypes.UINT), ('dwTime', wintypes.DWORD)]
+user32 = None
 
 
 def setup():
-    global user32, kernel32
+    global user32
     if sys.platform != 'win32':
         raise RuntimeError('이 스크립트는 Windows 전용입니다.')
     user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
@@ -58,7 +53,6 @@ def setup():
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.GetAsyncKeyState.restype = ctypes.c_short
-    kernel32.GetTickCount.restype = wintypes.DWORD
 
 
 class KeyWatcher:
@@ -85,12 +79,6 @@ def cursor():
     p = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(p))
     return p
-
-
-def idle_seconds():
-    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
-    user32.GetLastInputInfo(ctypes.byref(info))
-    return ((kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0
 
 
 def title(hwnd):
@@ -170,7 +158,6 @@ def main():
     paused = True
     next_click = 0.0
     count = 0
-    last_own = float('-inf')
 
     while True:
         pressed = keys.pressed()
@@ -197,8 +184,8 @@ def main():
 
         now = time.monotonic()
         if targets and not paused and now >= next_click:
-            if mouse_busy() or user_busy(idle_seconds(), now - last_own):
-                time.sleep(0.03)  # 사용자가 마우스·키보드를 쓰는 중이면 잠시 미룸
+            if mouse_busy():
+                time.sleep(0.03)  # 마우스 버튼을 누르고 있는 동안(드래그 등)만 잠시 미룸
                 continue
             target = targets[done % len(targets)]
             if user32.IsIconic(user32.GetAncestor(target[0], GA_ROOT)):
@@ -206,7 +193,6 @@ def main():
                       end="", flush=True)
             else:
                 pos = click(*target)
-                last_own = time.monotonic()
                 count += 1
                 print(f"\r클릭 {count}회  위치 {done % len(targets) + 1}번 창 안 실제 {pos}  ", end="", flush=True)
             done += 1
